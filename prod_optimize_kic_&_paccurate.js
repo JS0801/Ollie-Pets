@@ -301,6 +301,7 @@ define(['N/https', 'N/log', 'N/record', 'N/search', 'N/runtime'], (https, log, r
         let welcomeKitRefId = itemCount + 1;
         let refCounter = 300;
         let hasFrozenItems = false;
+        const itemData = getItemDataMap(soRec);
 
         for (let i = 0; i < itemCount; i++) {
             const itemId = soRec.getSublistValue({ sublistId: 'item', fieldId: 'item', line: i });
@@ -327,7 +328,7 @@ define(['N/https', 'N/log', 'N/record', 'N/search', 'N/runtime'], (https, log, r
                 const quantity = soRec.getSublistValue({ sublistId: 'item', fieldId: 'quantity', line: i }) || 0;
                 const weight = soRec.getSublistValue({ sublistId: 'item', fieldId: 'custcol_item_weight', line: i }) || 0;
 
-                const itemRecord = loadItemRecord(itemId, itemType);
+                const itemInfo = itemData[String(itemId)] || null;
                 let dimensions = { x: 0, y: 0, z: 0 };
                 let seq = '';
                 let itemCode = null;
@@ -337,18 +338,18 @@ define(['N/https', 'N/log', 'N/record', 'N/search', 'N/runtime'], (https, log, r
                 //   log.debug('itemRecord', itemRecord.getValue({ fieldId: 'custitem_ds_frozen_item' }));
                 // }
 
-                if (itemRecord) {
+                if (itemInfo) {
                     // Skip frozen items as per new instructions
-                    if (itemRecord.getValue({ fieldId: 'custitem_ollie_frozen_item' }) || (trtHfeastItem && itemId == trtHfeastItem) || itemId == SB_SAMPLEBOX_KIT_ITEM) {
+                    if (itemInfo.frozen || (trtHfeastItem && itemId == trtHfeastItem) || itemId == SB_SAMPLEBOX_KIT_ITEM) {
                         hasFrozenItems = true;
                         continue;
                     }
 
-                    dimensions.x = parseFloat(itemRecord.getValue({ fieldId: 'custitem_ollie_pacc_height' })) || 0;
-                    dimensions.y = parseFloat(itemRecord.getValue({ fieldId: 'custitem_ollie_pacc_width' })) || 0;
-                    dimensions.z = parseFloat(itemRecord.getValue({ fieldId: 'custitem_ollie_pacc_length' })) || 0;
+                    dimensions.x = itemInfo.x;
+                    dimensions.y = itemInfo.y;
+                    dimensions.z = itemInfo.z;
 
-                    const itemidText = (itemRecord.getValue({ fieldId: 'itemid' }) || '').toString();
+                    const itemidText = itemInfo.itemid;
                     if (itemidText.indexOf('-') !== -1) {
                         const parts = itemidText.split('-');
                         itemCode = parts[2] || null;
@@ -405,27 +406,69 @@ define(['N/https', 'N/log', 'N/record', 'N/search', 'N/runtime'], (https, log, r
         return { itemSets, hasFrozenItems };
     }
 
-    // ---------- Helper: Load item record by type ----------
-    function loadItemRecord(itemId, itemType) {
-        let recordType = null;
-        switch (itemType) {
-            case 'InvtPart': recordType = 'inventoryitem'; break;
-            case 'Assembly': recordType = 'assemblyitem'; break;
-            case 'Kit': recordType = 'kititem'; break;
-            case 'Service': recordType = 'serviceitem'; break;
-            case 'NonInvtPart': recordType = 'noninventoryitem'; break;
-            case 'Group': recordType = 'itemgroup'; break;
-            case 'Discount': recordType = 'discountitem'; break;
-            default: recordType = null;
+      // ---------- Helper: get item fields for all SO lines in ONE search ----------
+    function getItemDataMap(soRec) {
+        const ids = [];
+        const lineCount = soRec.getLineCount({ sublistId: 'item' });
+        for (let i = 0; i < lineCount; i++) {
+            const id = soRec.getSublistValue({ sublistId: 'item', fieldId: 'item', line: i });
+            if (id && ids.indexOf(String(id)) === -1) ids.push(String(id));
         }
-        if (!recordType) return null;
-        try {
-            return record.load({ type: recordType, id: itemId });
-        } catch (err) {
-            log.error('loadItemRecord error', `id:${itemId} type:${itemType} -> ${err}`);
-            return null;
-        }
+
+        const map = {};
+        if (!ids.length) return map;
+
+        search.create({
+            type: search.Type.ITEM,
+            filters: [['internalid', 'anyof', ids]],
+            columns: [
+                'itemid',
+                'custitem_ollie_frozen_item',
+                'custitem_ollie_pacc_height',
+                'custitem_ollie_pacc_width',
+                'custitem_ollie_pacc_length'
+            ]
+        }).run().each(function (r) {
+            const frozenVal = r.getValue('custitem_ollie_frozen_item');
+            let itemidText = (r.getValue('itemid') || '').toString();
+            // search returns "Parent : Child" for child items – keep only the child name
+            if (itemidText.indexOf(':') !== -1) {
+                itemidText = itemidText.split(':').pop().trim();
+            }
+            map[r.id] = {
+                itemid: itemidText,
+                frozen: frozenVal === true || frozenVal === 'T',
+                x: parseFloat(r.getValue('custitem_ollie_pacc_height')) || 0,
+                y: parseFloat(r.getValue('custitem_ollie_pacc_width')) || 0,
+                z: parseFloat(r.getValue('custitem_ollie_pacc_length')) || 0
+            };
+            return true;
+        });
+
+        return map;
     }
+
+    // ---------- Helper: Load item record by type ----------
+    // function loadItemRecord(itemId, itemType) {
+    //     let recordType = null;
+    //     switch (itemType) {
+    //         case 'InvtPart': recordType = 'inventoryitem'; break;
+    //         case 'Assembly': recordType = 'assemblyitem'; break;
+    //         case 'Kit': recordType = 'kititem'; break;
+    //         case 'Service': recordType = 'serviceitem'; break;
+    //         case 'NonInvtPart': recordType = 'noninventoryitem'; break;
+    //         case 'Group': recordType = 'itemgroup'; break;
+    //         case 'Discount': recordType = 'discountitem'; break;
+    //         default: recordType = null;
+    //     }
+    //     if (!recordType) return null;
+    //     try {
+    //         return record.load({ type: recordType, id: itemId });
+    //     } catch (err) {
+    //         log.error('loadItemRecord error', `id:${itemId} type:${itemType} -> ${err}`);
+    //         return null;
+    //     }
+    // }
 
     // ---------- Helper: get dimension sets ----------
     function get_dimensionSets(itemcode, dimensions) {
